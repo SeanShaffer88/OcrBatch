@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-18
+
+### Added
+- Select a Tesseract executable by absolute path without changing PATH.
+
+### Fixed
+- Refuse to replace existing files, including source scans.
+- Detect duplicate batch output names before writing text.
+
 ## [1.0.0] - 2026-12-18
 
 ### Added

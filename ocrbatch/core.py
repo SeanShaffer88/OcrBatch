@@ -6,6 +6,7 @@ OCR. All expected failures raise OcrBatchError with a plain message.
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import tempfile
@@ -17,7 +18,11 @@ IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".gif", ".
 
 
 def find_tesseract() -> str | None:
-    """Path to the tesseract binary, or None when it is not on PATH."""
+    """Use an explicit absolute executable when configured, or search PATH."""
+    configured = os.environ.get("OCRBATCH_TESSERACT")
+    if configured:
+        path = Path(configured)
+        return str(path) if path.is_absolute() and path.is_file() else None
     return shutil.which("tesseract")
 
 
@@ -90,3 +95,19 @@ def ocr_image(image_path: str | Path, lang: str = "eng", psm: int | None = None)
 
 def is_image(path: Path) -> bool:
     return path.is_file() and path.suffix.lower() in IMAGE_EXTENSIONS
+
+
+def ensure_new_output(path: Path) -> None:
+    """Do not replace any existing destination, including linked files."""
+    if path.is_symlink() or path.exists():
+        raise OcrBatchError(f"output already exists: {path}")
+
+
+def write_new_output(path: Path, text: str) -> None:
+    try:
+        with path.open("x", encoding="utf-8") as stream:
+            stream.write(text)
+    except FileExistsError as exc:
+        raise OcrBatchError(f"output already exists: {path}") from exc
+    except OSError as exc:
+        raise OcrBatchError(f"cannot write output {path}: {exc}") from exc

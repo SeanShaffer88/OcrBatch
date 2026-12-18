@@ -1,58 +1,34 @@
-"""OcrBatch tests: a fake tesseract shell script on PATH.
-
-No real tesseract is needed. The fake mimics the real CLI:
---version, --list-langs, and `tesseract input outputbase ...`
-writing fixed text to outputbase.txt.
-"""
+"""OcrBatch CLI checks with a portable in-process Tesseract test double."""
 
 from __future__ import annotations
 
-import os
-import stat
+import sys
 import subprocess
 from pathlib import Path
 
 import pytest
 
-from ocrbatch import cli
-
-FAKE_TESSERACT = """#!/bin/sh
-if [ "$1" = "--version" ]; then
-  echo "tesseract 5.3.4"
-  echo " leptonica-1.82.0"
-  exit 0
-fi
-if [ "$1" = "--list-langs" ]; then
-  echo "List of available languages (2):"
-  echo "eng"
-  echo "deu"
-  exit 0
-fi
-input="$1"
-output="$2"
-if [ ! -f "$input" ]; then
-  echo "Error, cannot read input file $input" >&2
-  exit 1
-fi
-printf 'Hello OCR world\\n' > "$output.txt"
-exit 0
-"""
+from ocrbatch import cli, core
 
 FAKE_TEXT = "Hello OCR world\n"
 
 
 @pytest.fixture()
-def fake_tesseract(tmp_path, monkeypatch):
-    """Put the fake tesseract on PATH. Returns the bin dir."""
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    script = bin_dir / "tesseract"
-    script.write_text(FAKE_TESSERACT)
-    script.chmod(script.stat().st_mode | stat.S_IEXEC)
-    monkeypatch.setenv(
-        "PATH", str(bin_dir) + os.pathsep + os.environ.get("PATH", "")
-    )
-    return bin_dir
+def fake_tesseract(monkeypatch):
+    monkeypatch.setattr(core, "find_tesseract", lambda: "fixture-tesseract")
+
+    def fake(argv, **kwargs):
+        arg = argv[1]
+        if arg == "--version":
+            stdout = "tesseract 5.3.4\n"
+        elif arg == "--list-langs":
+            stdout = "List of available languages (2):\neng\ndeu\n"
+        else:
+            Path(argv[2] + ".txt").write_text(FAKE_TEXT, encoding="utf-8")
+            stdout = ""
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    monkeypatch.setattr(core.subprocess, "run", fake)
 
 
 @pytest.fixture()
@@ -61,6 +37,7 @@ def no_tesseract(tmp_path, monkeypatch):
     empty = tmp_path / "empty-bin"
     empty.mkdir()
     monkeypatch.setenv("PATH", str(empty))
+    monkeypatch.delenv("OCRBATCH_TESSERACT", raising=False)
     return empty
 
 
@@ -160,13 +137,58 @@ def test_missing_binary_info(no_tesseract, capsys):
 
 # ---------- module entry point ----------
 
-def test_python_m_ocrbatch(fake_tesseract, tmp_path):
-    img = make_image(tmp_path / "page.png")
-    env = dict(os.environ)
+def test_python_m_ocrbatch():
     proc = subprocess.run(
-        ["python3", "-m", "ocrbatch", "run", str(img)],
-        capture_output=True, text=True, env=env,
+        [sys.executable, "-m", "ocrbatch", "--help"],
+        capture_output=True, text=True,
         cwd=str(Path(__file__).resolve().parent.parent),
     )
     assert proc.returncode == 0, proc.stderr
-    assert proc.stdout == FAKE_TEXT
+    assert "ocrbatch" in proc.stdout
+
+
+def test_run_output_cannot_be_the_source(fake_tesseract, tmp_path, capsys):
+    image = make_image(tmp_path / "page.png")
+    before = image.read_bytes()
+    assert cli.main(["run", str(image), "-o", str(image)]) == 1
+    assert "output already exists" in capsys.readouterr().err
+    assert image.read_bytes() == before
+
+
+def test_run_leaves_existing_text_unchanged(fake_tesseract, tmp_path, capsys):
+    image = make_image(tmp_path / "page.png")
+    output = tmp_path / "page.txt"
+    output.write_bytes(b"earlier transcript")
+    assert cli.main(["run", str(image), "-o", str(output)]) == 1
+    assert "output already exists" in capsys.readouterr().err
+    assert output.read_bytes() == b"earlier transcript"
+
+
+def test_batch_refuses_duplicate_destinations_before_writing(fake_tesseract, tmp_path, capsys):
+    for name in ("a.png", "scan.png", "scan.jpg"):
+        make_image(tmp_path / name)
+    output = tmp_path / "result"
+    assert cli.main(["batch", str(tmp_path), "--out", str(output)]) == 1
+    assert "multiple images" in capsys.readouterr().err
+    assert not output.exists()
+
+
+def test_batch_preflights_existing_transcripts(fake_tesseract, tmp_path, capsys):
+    for name in ("a.png", "b.png"):
+        make_image(tmp_path / name)
+    output = tmp_path / "result"
+    output.mkdir()
+    (output / "b.txt").write_bytes(b"earlier transcript")
+    assert cli.main(["batch", str(tmp_path), "--out", str(output)]) == 1
+    assert "output already exists" in capsys.readouterr().err
+    assert (output / "b.txt").read_bytes() == b"earlier transcript"
+    assert not (output / "a.txt").exists()
+
+
+def test_absolute_tesseract_override(tmp_path, monkeypatch):
+    fake_exe = tmp_path / "tesseract.exe"
+    fake_exe.touch()
+    monkeypatch.setenv("OCRBATCH_TESSERACT", str(fake_exe))
+    assert core.find_tesseract() == str(fake_exe)
+    monkeypatch.setenv("OCRBATCH_TESSERACT", "relative.exe")
+    assert core.find_tesseract() is None

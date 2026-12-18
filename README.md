@@ -16,6 +16,8 @@ You also need tesseract on your PATH. That is a system package, not a pip packag
 - macOS: `brew install tesseract`
 - Windows: the UB Mannheim tesseract build, added to PATH
 
+Set `OCRBATCH_TESSERACT` to an absolute executable path to select an existing installation without changing PATH.
+
 Extra languages come from tesseract language packs, for example `tesseract-ocr-deu` on Debian / Ubuntu.
 
 ## Commands
@@ -57,7 +59,8 @@ Reports whether tesseract was found, its version, and the installed languages.
 
 ## Scope and safety notes
 
-- OcrBatch only reads images and writes text files. It never modifies or deletes the source images.
+- OcrBatch reads images and writes new text files. It refuses existing output files.
+- If two images would use the same batch output name, the batch stops before writing. Rename one image or run the files separately.
 - The only external program it runs is `tesseract`.
 - Batch output goes to a separate directory, never over the images.
 - Errors are plain messages on stderr with a non-zero exit code. No tracebacks for expected failures, such as a missing tesseract or a missing file.
