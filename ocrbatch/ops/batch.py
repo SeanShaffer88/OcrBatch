@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from ..core import is_image, ocr_image, require_tesseract
+from ..core import ensure_new_output, is_image, ocr_image, require_tesseract, write_new_output
 from ..errors import OcrBatchError
 
 
@@ -29,18 +29,28 @@ def run_batch(
     if not images:
         raise OcrBatchError(f"no image files in: {directory}")
     out = Path(out_dir) if out_dir else root / "ocr-out"
-    out.mkdir(parents=True, exist_ok=True)
+    planned = [(img, out / (img.stem + ".txt")) for img in images]
+    seen = set()
+    for _, target in planned:
+        if target in seen:
+            raise OcrBatchError(f"multiple images use the same output: {target}")
+        seen.add(target)
+        ensure_new_output(target)
+    try:
+        out.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise OcrBatchError(f"cannot create output folder {out}: {exc}") from exc
 
     rows = []
     failures = 0
-    for img in images:
+    for img, target in planned:
         try:
             text = ocr_image(img, lang=lang, psm=psm)
+            write_new_output(target, text)
         except OcrBatchError as exc:
             failures += 1
             rows.append((img.name, 0, 0, f"error: {exc}"))
             continue
-        (out / (img.stem + ".txt")).write_text(text, encoding="utf-8")
         rows.append((img.name, len(text), len(text.split()), "ok"))
 
     if not quiet:
